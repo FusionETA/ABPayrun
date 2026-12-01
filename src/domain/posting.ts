@@ -117,10 +117,21 @@ export type PlanLine = {
   taxedAsNormal: boolean
 }
 
-/** The adjustment row's label: "OT 12.5 hrs (MA2 / KT)", "Travelling (PM / FD)". */
-export function lineLabel(l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours">): string {
+/**
+ * The adjustment row's label, which is what the payslip prints:
+ * "OT 12.5 hrs @ RM 14.23/hr (MA2 / KT)", "Travelling (PM / FD)".
+ *
+ * An OT row shows its hours and the rate each hour was paid at (amount ÷
+ * hours), so staff can see how the OT figure was made, as SQL Payroll's
+ * payslip did. The timesheet has no multiplier column, so the rate is the
+ * one actually paid: ×1.5 on basic ÷ 195 for most Ayu staff, but not for all
+ * (part-month basic, flat hourly rates), and a derived "× 1.5" would be wrong
+ * for those.
+ */
+export function lineLabel(l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours" | "amount">): string {
   const hours = l.hours ? ` ${Number(l.hours.toFixed(2))} hrs` : ""
-  return `${l.columnLabel}${hours}${l.breakdown ? ` (${l.breakdown})` : ""}`
+  const rate = l.hours && l.amount ? ` @ RM ${(l.amount / l.hours).toFixed(2)}/hr` : ""
+  return `${l.columnLabel}${hours}${rate}${l.breakdown ? ` (${l.breakdown})` : ""}`
 }
 
 /** "MA2 / KT" — the outlet and group a timesheet part came from. */

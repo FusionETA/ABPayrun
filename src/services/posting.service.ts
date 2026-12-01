@@ -595,7 +595,7 @@ export async function postImport(importId: number, postedBy: string): Promise<Po
           await saveRunAdjustment(token, runId, e.employeeProfileId, {
             manualLineItems: e.lines.map((l) => ({
               category: l.category,
-              // "Travelling (MA2 / KT)", "OT 12.5 hrs (MA2 / KT)" — one row per outlet and group.
+              // "Travelling (MA2 / KT)", "OT 12.5 hrs @ RM 14.23/hr (MA2 / KT)" — one row per outlet and group.
               label: lineLabel(l),
               amount: l.amount,
               // Taxed as normal monthly pay in PCB when the column is set so
