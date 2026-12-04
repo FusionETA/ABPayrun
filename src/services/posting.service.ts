@@ -150,7 +150,13 @@ export async function currentMapping(extras: readonly ExtraColumn[] = []): Promi
 }
 
 export async function currentTaxedAsNormal(extras: readonly ExtraColumn[] = []): Promise<TaxedAsNormal> {
-  return resolveTaxedAsNormal(await listColumnsTaxedAsNormal(), extras)
+  const [saved, mappings] = await Promise.all([listColumnsTaxedAsNormal(), listColumnMappings()])
+  // Rest-day and public-holiday OT follow normal OT's PCB treatment until
+  // someone saves their own (they're the same kind of pay).
+  if (saved.has("otAmount")) {
+    for (const key of ["rdOt", "phOt"]) if (!mappings.has(key)) saved.add(key)
+  }
+  return resolveTaxedAsNormal(saved, extras)
 }
 
 export type CompanyPostingPlan = {

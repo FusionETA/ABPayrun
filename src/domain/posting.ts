@@ -20,6 +20,13 @@ export type MappableColumn = {
    * rather than as a one-off in PCB.
    */
   earning: boolean
+  /**
+   * Overtime: what each hour is paid at, as a multiple of the ordinary hourly
+   * rate (×1.5 working day, ×2.0 rest day, ×3.0 public holiday), and the
+   * column with its hours. Shown on the payslip line as SQL Payroll did.
+   */
+  multiplier?: number
+  hoursKey?: "otHours" | "rdHours" | "phHours"
 }
 
 export type MappableKey =
@@ -27,6 +34,8 @@ export type MappableKey =
   | "meal"
   | "parking"
   | "otAmount"
+  | "rdOt"
+  | "phOt"
   | "commission"
   | "bonus"
   | "unpaidLeave"
@@ -40,7 +49,10 @@ export const MAPPABLE_COLUMNS: readonly MappableColumn[] = [
   { key: "travelling", label: "Travelling", defaultCategory: "allowance_travel_private", earning: true },
   { key: "meal", label: "Meal", defaultCategory: "allowance_meal", earning: true },
   { key: "parking", label: "Parking", defaultCategory: "allowance_parking", earning: true },
-  { key: "otAmount", label: "OT", defaultCategory: "wages_overtime", earning: true },
+  // Normal OT is working-day OT: SQL Payroll's default HW15, ×1.5.
+  { key: "otAmount", label: "OT", defaultCategory: "wages_overtime", earning: true, multiplier: 1.5, hoursKey: "otHours" },
+  { key: "rdOt", label: "OT Rest Day", defaultCategory: "wages_overtime", earning: true, multiplier: 2, hoursKey: "rdHours" },
+  { key: "phOt", label: "OT Public Holiday", defaultCategory: "wages_overtime", earning: true, multiplier: 3, hoursKey: "phHours" },
   { key: "commission", label: "Comm", defaultCategory: "wages_commission", earning: true },
   { key: "bonus", label: "Bonus", defaultCategory: "wages_bonus_non_annual", earning: true },
   { key: "unpaidLeave", label: "U/L", defaultCategory: "deduct_unpaid_leave", earning: false },
@@ -59,6 +71,8 @@ export type PostColumn = {
   defaultCategory: string | null
   earning: boolean
   extra: boolean
+  multiplier?: number
+  hoursKey?: "otHours" | "rdHours" | "phHours"
 }
 
 export function postColumns(extras: readonly ExtraColumn[] = []): PostColumn[] {
@@ -74,6 +88,14 @@ export function amountIn(
   col: Pick<PostColumn, "key" | "extra">,
 ): number {
   return col.extra ? (x.extras?.[col.key] ?? 0) : (x[col.key as MappableKey] ?? 0)
+}
+
+/** The hours behind an overtime column's amount, or 0. */
+export function hoursIn(
+  x: Partial<Pick<EmployeeLine, "otHours" | "rdHours" | "phHours">>,
+  col: Pick<PostColumn, "hoursKey">,
+): number {
+  return col.hoursKey ? (x[col.hoursKey] ?? 0) : 0
 }
 
 /**
@@ -149,6 +171,8 @@ export type PlanLine = {
    * itself, which would pay it twice on top of the timesheet amount.
    */
   hours: number | null
+  /** Overtime's multiple of the ordinary hourly rate (×1.5 / ×2.0 / ×3.0); null otherwise. */
+  multiplier?: number | null
   /** Taxed as normal monthly pay in PCB (sent as `treatAsRecurring`). */
   taxedAsNormal: boolean
 }
@@ -165,9 +189,19 @@ export type PlanLine = {
  * ×1.5 on basic ÷ 195 for most Ayu staff, but not for all (part-month basic,
  * flat hourly rates), and a derived "× 1.5" would be wrong for those.
  */
-export function lineLabel(l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours" | "amount">): string {
+export function lineLabel(
+  l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours" | "amount"> & Pick<Partial<PlanLine>, "multiplier">,
+): string {
   const hours = l.hours ? ` ${Number(l.hours.toFixed(2))} hrs` : ""
-  const rate = l.hours && l.amount ? ` @ RM ${(l.amount / l.hours).toFixed(2)}/hr` : ""
+  // As SQL Payroll's payslip: hours × multiplier @ the ordinary hourly rate
+  // ("P.Rate"), worked back from the amount so the line always adds up —
+  // 65 hrs × 1.5 @ RM 9.49/hr = RM 925.00.
+  const rate =
+    l.hours && l.amount
+      ? l.multiplier
+        ? ` × ${l.multiplier.toFixed(1)} @ RM ${(l.amount / (l.hours * l.multiplier)).toFixed(2)}/hr`
+        : ` @ RM ${(l.amount / l.hours).toFixed(2)}/hr`
+      : ""
   return `${l.columnLabel}${hours}${rate}${l.breakdown ? ` (${l.breakdown})` : ""}`
 }
 
@@ -388,7 +422,7 @@ export function planCompany(input: {
       const parts = nonZero.map((p, i) => ({
         breakdown: names[i] ?? null,
         value: round2(amountIn(p, col)),
-        hours: round2(p.otHours),
+        hours: round2(hoursIn(p, col)),
       }))
       const wrongSign = (v: number) =>
         (cat.kind !== "DEDUCTION" && v < 0) || (col.key === "deduction" && v > 0)
@@ -406,7 +440,8 @@ export function planCompany(input: {
             kind: cat.kind,
             amount: Math.abs(p.value),
             breakdown: p.breakdown,
-            hours: col.key === "otAmount" && p.hours > 0 ? p.hours : null,
+            hours: col.hoursKey && p.hours > 0 ? p.hours : null,
+            multiplier: col.multiplier ?? null,
             taxedAsNormal: input.taxedAsNormal?.has(col.key) ?? false,
           })
         }
@@ -442,7 +477,8 @@ export function planCompany(input: {
         kind: cat.kind,
         amount: Math.abs(value),
         breakdown: null,
-        hours: col.key === "otAmount" && round2(line.otHours) > 0 ? round2(line.otHours) : null,
+        hours: col.hoursKey && round2(hoursIn(line, col)) > 0 ? round2(hoursIn(line, col)) : null,
+        multiplier: col.multiplier ?? null,
         taxedAsNormal: input.taxedAsNormal?.has(col.key) ?? false,
       })
     }
