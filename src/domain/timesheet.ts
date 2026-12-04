@@ -32,6 +32,12 @@ export type TimesheetPart = {
   bonus: number
   /** Signed as in the sheet — negative means a deduction. */
   deduction: number
+  /** Rest-day OT (`RD Hours` / `RD OT`), ×2.0. Missing on older imports. */
+  rdHours?: number
+  rdOt?: number
+  /** Public-holiday OT (`PH Hours` / `PH OT`), ×3.0. Missing on older imports. */
+  phHours?: number
+  phOt?: number
   /** Any other column with amounts (ExtraColumn.key → sum), e.g. "x:mc-claim". */
   extras?: Record<string, number>
 }
@@ -77,6 +83,12 @@ export type EmployeeLine = {
   /** Signed as in the sheet — negative means a deduction. */
   deduction: number
   totalGross: number
+  /** Rest-day OT (`RD Hours` / `RD OT`), ×2.0. Missing on older imports. */
+  rdHours?: number
+  rdOt?: number
+  /** Public-holiday OT (`PH Hours` / `PH OT`), ×3.0. Missing on older imports. */
+  phHours?: number
+  phOt?: number
   /** Any other column with amounts (ExtraColumn.key → sum). */
   extras?: Record<string, number>
   /** How many timesheet rows merged into this line. */
@@ -128,6 +140,13 @@ const HEADER_FIELDS = {
   parking: ["parking"],
   otHours: ["hours", "ot hours"],
   otAmount: ["ot", "ot amount"],
+  // Rare: overtime on a rest day (×2.0) or a public holiday (×3.0), in its
+  // own pair of columns so the payslip shows the right rate. Normal OT
+  // (Hours / OT) is the working-day ×1.5 — SQL Payroll's default HW15.
+  rdHours: ["rd hours", "rd hrs", "rest day hours", "rest day hrs"],
+  rdOt: ["rd ot", "rest day ot", "ot rest day", "ot rd", "rd ot amount"],
+  phHours: ["ph hours", "ph hrs", "public holiday hours", "public holiday hrs"],
+  phOt: ["ph ot", "public holiday ot", "ot public holiday", "ot ph", "ph ot amount"],
   commission: ["comm", "commission"],
   bonus: ["bonus"],
   deduction: ["deduction", "deduct"],
@@ -231,8 +250,18 @@ function roundPart(part: TimesheetPart): TimesheetPart {
     commission: round2(part.commission),
     bonus: round2(part.bonus),
     deduction: round2(part.deduction),
+    ...roundSpecialOt(part),
     extras: roundExtras(part.extras),
   }
+}
+
+const SPECIAL_OT = ["rdHours", "rdOt", "phHours", "phOt"] as const
+
+/** The rest-day / public-holiday OT fields, rounded — only those the sheet had. */
+function roundSpecialOt(x: Partial<Record<(typeof SPECIAL_OT)[number], number>>) {
+  const out: Partial<Record<(typeof SPECIAL_OT)[number], number>> = {}
+  for (const k of SPECIAL_OT) if (x[k] != null) out[k] = round2(x[k]!)
+  return out
 }
 
 function roundExtras(extras: Record<string, number> | undefined): Record<string, number> | undefined {
@@ -260,6 +289,7 @@ function roundLine(line: EmployeeLine): EmployeeLine {
     bonus: round2(line.bonus),
     deduction: round2(line.deduction),
     totalGross: round2(line.totalGross),
+    ...roundSpecialOt(line),
     extras: roundExtras(line.extras),
   }
 }
@@ -278,7 +308,7 @@ function companyTotals(employees: EmployeeLine[]): CompanyTotals {
   for (const e of employees) {
     t.basic += e.basic
     t.allowances += e.travelling + e.meal + e.parking
-    t.ot += e.otAmount
+    t.ot += e.otAmount + (e.rdOt ?? 0) + (e.phOt ?? 0)
     t.commission += e.commission
     t.bonus += e.bonus
     t.deduction += e.deduction
@@ -429,6 +459,12 @@ export function normalizeTimesheet(
     part.commission += num(cell(row, "commission"))
     part.bonus += num(cell(row, "bonus"))
     part.deduction += num(cell(row, "deduction"))
+    for (const k of SPECIAL_OT) {
+      if (idx[k] < 0) continue
+      const n = num(cell(row, k))
+      part[k] = (part[k] ?? 0) + n
+      line[k] = (line[k] ?? 0) + n
+    }
     for (const { index, column } of extraHeaders) {
       const v = row[index]
       if (!isAmount(v)) continue

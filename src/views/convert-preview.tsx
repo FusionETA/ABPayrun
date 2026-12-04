@@ -153,7 +153,7 @@ function CompanyRows({ c }: { c: CompanyValidation }) {
           </td>
           <td class={NUM}>{money(e.basic)}</td>
           <td class={NUM}>{money(e.travelling + e.meal + e.parking)}</td>
-          <td class={NUM}>{money(e.otAmount)}</td>
+          <td class={NUM}>{money(e.otAmount + (e.rdOt ?? 0) + (e.phOt ?? 0))}</td>
           <td class={NUM}>{money(e.commission)}</td>
           <td class={NUM}>{money(e.deduction)}</td>
           <td class={`${CELL} text-right font-semibold tabular-nums text-ink`}>{money(e.totalGross)}</td>
