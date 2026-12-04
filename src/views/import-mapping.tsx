@@ -10,7 +10,12 @@ export type MappingColumnRow = {
   employees: number
   /** Selected category code, or null for "don't import". */
   selected: string | null
-  defaultCategory: string
+  /** Suggested pay item; null for a column the sheet added. */
+  defaultCategory: string | null
+  /** A column the sheet added (not one of the standard ones). */
+  extra: boolean
+  /** …and nobody has chosen what it is yet. */
+  isNew: boolean
   /** Pay, not a deduction — can be set to be taxed as normal monthly pay. */
   earning: boolean
   /** Taxed as normal monthly pay in PCB rather than as a one-off. */
@@ -63,6 +68,12 @@ export function ImportMappingPage({
           overtime: PCB then counts it with the salary, as LHDN&apos;s form does, instead of taxing
           it as a one-off like a bonus.
         </p>
+        <p class="mt-1.5 text-sm text-muted">
+          Columns you add to the timesheet (for example <strong>MC Claim</strong>) appear here too.
+          Choose once what each one is — a medical claim is usually <strong>Expense Claim</strong>{" "}
+          (no EPF, SOCSO, EIS or tax); a column of hours or days is{" "}
+          <strong>Don&apos;t import</strong> — and it&apos;s remembered for next month.
+        </p>
       </div>
 
       <form method="post" action={`/imports/${importId}/mapping`}>
@@ -87,19 +98,34 @@ export function ImportMappingPage({
                     changes)
                   </td>
                 </tr>
-                {columns.map((col) => (
-                  <tr class="border-t border-slate-200/70">
-                    <td class={`${CELL} font-semibold text-ink`}>{col.label}</td>
+                {columns.map((col, i) => (
+                  <tr class={`border-t border-slate-200/70 ${col.isNew ? "bg-amber-50/70" : ""}`}>
+                    <td class={`${CELL} font-semibold text-ink`}>
+                      {col.label}
+                      {col.isNew ? (
+                        <span class="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                          New — choose
+                        </span>
+                      ) : col.extra ? (
+                        <span class="ml-2 text-xs font-normal text-muted">added column</span>
+                      ) : null}
+                    </td>
                     <td class={`${CELL} text-right tabular-nums text-ink`}>{col.employees}</td>
                     <td class={`${CELL} text-right tabular-nums text-ink`}>{money(col.total)}</td>
                     <td class={CELL}>
                       <select
-                        name={`map_${col.key}`}
+                        name={`map_${i}`}
+                        required={col.isNew}
                         aria-label={`AltomateHR pay item for ${col.label}`}
                         class="w-full max-w-md rounded-xl border border-white/70 bg-white/60 px-3 py-1.5 text-sm text-ink outline-none transition focus:border-brand focus:bg-white focus:ring-4 focus:ring-brand/15"
                       >
-                        <option value="" selected={col.selected == null}>
-                          Don&apos;t import
+                        {col.isNew ? (
+                          <option value="" disabled selected>
+                            Choose what this column is…
+                          </option>
+                        ) : null}
+                        <option value="skip" selected={!col.isNew && col.selected == null}>
+                          {col.extra ? "Don't import (not pay — e.g. hours, days, notes)" : "Don't import"}
                         </option>
                         {GROUPS.map((g) => (
                           <optgroup label={g.label}>
@@ -118,7 +144,7 @@ export function ImportMappingPage({
                         <label class="mt-2 flex items-center gap-2 text-xs text-muted">
                           <input
                             type="checkbox"
-                            name={`normal_${col.key}`}
+                            name={`normal_${i}`}
                             value="1"
                             checked={col.taxedAsNormal}
                             class="size-4 accent-[#4c1a86]"

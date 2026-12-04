@@ -1,9 +1,8 @@
 import { normalizeName } from "../domain/matching"
 import {
-  MAPPABLE_COLUMNS,
+  postColumns,
   salaryEffectiveDate,
   type EmployeePlan,
-  type MappableKey,
 } from "../domain/posting"
 import { waitingMessage } from "../domain/transfers"
 import { periodLabel, type Period } from "../lib/period"
@@ -40,7 +39,7 @@ function ChevronIcon({ open }: { open: boolean }) {
 }
 
 /** A column's rows for one person (one per outlet / group), or null if none. */
-function amountFor(e: EmployeePlan, key: MappableKey) {
+function amountFor(e: EmployeePlan, key: string) {
   const rows = e.lines.filter((l) => l.column === key)
   if (rows.length === 0) return null
   return { kind: rows[0]!.kind, amount: rows.reduce((s, l) => s + l.amount, 0), rows }
@@ -66,7 +65,7 @@ function CompanyRows({
   period,
 }: {
   c: CompanyPostingPlan
-  columns: { key: MappableKey; label: string; category: string }[]
+  columns: { key: string; label: string; category: string }[]
   period: Period
 }) {
   const span = columns.length + 3
@@ -239,7 +238,8 @@ export function ImportReviewPage({
   const catLabel = new Map(categories.map((c) => [c.code, c.label]))
 
   // Only mapped columns that carry money somewhere get a column.
-  const columns = MAPPABLE_COLUMNS.filter((col) => plan.mapping[col.key]).map((col) => ({
+  // The standard columns, then any this timesheet added (e.g. MC Claim).
+  const columns = postColumns(plan.imp.parsed.extraColumns ?? []).filter((col) => plan.mapping[col.key]).map((col) => ({
     key: col.key,
     label: col.label,
     category: plan.mapping[col.key]!,
