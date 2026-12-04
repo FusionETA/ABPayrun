@@ -137,8 +137,9 @@ export type PlanLine = {
   /** Positive; `kind` says whether it adds or deducts. */
   amount: number
   /**
-   * The outlet / group this row came from, e.g. "MA2 / KT". Null for a
-   * column posted as one summed row.
+   * The outlet this row came from, e.g. "MA2" — with its group ("MA2 / KT")
+   * only where the outlet alone would name two rows the same (see
+   * partLabels). Null for a column posted as one summed row.
    */
   breakdown: string | null
   /**
@@ -154,14 +155,15 @@ export type PlanLine = {
 
 /**
  * The adjustment row's label, which is what the payslip prints:
- * "OT 12.5 hrs @ RM 14.23/hr (MA2 / KT)", "Travelling (PM / FD)".
+ * "OT 12.5 hrs @ RM 14.23/hr (MA2)", "Travelling (PM)".
  *
  * An OT row shows its hours and the rate each hour was paid at (amount ÷
  * hours), so staff can see how the OT figure was made, as SQL Payroll's
- * payslip did. The timesheet has no multiplier column, so the rate is the
- * one actually paid: ×1.5 on basic ÷ 195 for most Ayu staff, but not for all
- * (part-month basic, flat hourly rates), and a derived "× 1.5" would be wrong
- * for those.
+ * payslip did — and as the Employment Regulations 1957 ask of a payslip
+ * (reg. 5(c)(1)(iv)–(vi): overtime rate per hour, hours, amount). The
+ * timesheet has no multiplier column, so the rate is the one actually paid:
+ * ×1.5 on basic ÷ 195 for most Ayu staff, but not for all (part-month basic,
+ * flat hourly rates), and a derived "× 1.5" would be wrong for those.
  */
 export function lineLabel(l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours" | "amount">): string {
   const hours = l.hours ? ` ${Number(l.hours.toFixed(2))} hrs` : ""
@@ -172,6 +174,25 @@ export function lineLabel(l: Pick<PlanLine, "columnLabel" | "breakdown" | "hours
 /** "MA2 / KT" — the outlet and group a timesheet part came from. */
 export function partLabel(part: { outlet: string; group: string }): string | null {
   return [part.outlet.trim(), part.group.trim()].filter(Boolean).join(" / ") || null
+}
+
+/**
+ * What each of one column's rows is called on the payslip: the outlet alone
+ * ("SA"), as Ayu asked — the group ("OUT", "FD") means nothing to staff.
+ * Where the outlet alone would give two rows the same name (someone at one
+ * outlet under two groups) or there is no outlet, the group is kept
+ * ("BV / CLEANER", "BV / LM"), so no two rows ever read the same.
+ */
+export function partLabels(parts: { outlet: string; group: string }[]): (string | null)[] {
+  const outletCount = new Map<string, number>()
+  for (const p of parts) {
+    const o = p.outlet.trim()
+    outletCount.set(o, (outletCount.get(o) ?? 0) + 1)
+  }
+  return parts.map((p) => {
+    const o = p.outlet.trim()
+    return o && outletCount.get(o) === 1 ? o : partLabel(p)
+  })
 }
 
 export type EmployeePlan = {
@@ -362,9 +383,13 @@ export function planCompany(input: {
 
       // One row per outlet + group, as long as every row has the sign its
       // column should have; their sum is the employee's total either way.
-      const parts = (line.parts ?? [])
-        .map((p) => ({ breakdown: partLabel(p), value: round2(amountIn(p, col)), hours: round2(p.otHours) }))
-        .filter((p) => p.value !== 0)
+      const nonZero = (line.parts ?? []).filter((p) => round2(amountIn(p, col)) !== 0)
+      const names = partLabels(nonZero)
+      const parts = nonZero.map((p, i) => ({
+        breakdown: names[i] ?? null,
+        value: round2(amountIn(p, col)),
+        hours: round2(p.otHours),
+      }))
       const wrongSign = (v: number) =>
         (cat.kind !== "DEDUCTION" && v < 0) || (col.key === "deduction" && v > 0)
       // A deduction column the customer added may be written either way
