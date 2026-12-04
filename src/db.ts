@@ -141,6 +141,9 @@ export async function migrate(): Promise<void> {
   // rather than as a one-off (additional remuneration). Ayu Borneo's overtime
   // is paid every month, and LHDN's form counts it with gross salary.
   await addColumnIfMissing("column_mapping", "taxed_as_normal", "TINYINT(1) NOT NULL DEFAULT 0")
+  // Columns a customer adds to the timesheet are mapped by their header
+  // ("x:mc-claim"), longer than the standard keys.
+  await widenColumnIfNarrower("column_mapping", "column_key", 80, "VARCHAR(80) NOT NULL")
   await addIndexIfMissing("import", "idx_import_period", "(period_year, period_month)")
   await dropIndexIfExists("import", "uq_import_period")
 
@@ -221,6 +224,18 @@ async function dropIndexIfExists(table: string, index: string) {
 }
 
 /** `CREATE TABLE IF NOT EXISTS` never adds a column to an existing table. */
+async function widenColumnIfNarrower(table: string, column: string, length: number, definition: string) {
+  const [rows] = await pool.query<mysql.RowDataPacket[]>(
+    `SELECT CHARACTER_MAXIMUM_LENGTH AS len FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table AND COLUMN_NAME = :column`,
+    { table, column },
+  )
+  const current = Number(rows[0]?.len ?? length)
+  if (current < length) {
+    await pool.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` ${definition}`)
+  }
+}
+
 async function addColumnIfMissing(table: string, column: string, definition: string) {
   const [rows] = await pool.query<mysql.RowDataPacket[]>(
     `SELECT 1 FROM information_schema.COLUMNS

@@ -32,6 +32,21 @@ export type TimesheetPart = {
   bonus: number
   /** Signed as in the sheet — negative means a deduction. */
   deduction: number
+  /** Any other column with amounts (ExtraColumn.key → sum), e.g. "x:mc-claim". */
+  extras?: Record<string, number>
+}
+
+/**
+ * A column the sheet has beyond the standard ones — "MC Claim", "Phone",
+ * "Advance" — with amounts in it. Customers add what they need; each is
+ * mapped once to an AltomateHR pay item on the Map columns step and
+ * remembered by its key.
+ */
+export type ExtraColumn = {
+  /** "x:" + the header lowercased, non-letters as "-": "x:mc-claim". */
+  key: string
+  /** The header as written, e.g. "MC Claim". */
+  label: string
 }
 
 /** One employee's month, aggregated across all their outlet rows. */
@@ -62,6 +77,8 @@ export type EmployeeLine = {
   /** Signed as in the sheet — negative means a deduction. */
   deduction: number
   totalGross: number
+  /** Any other column with amounts (ExtraColumn.key → sum). */
+  extras?: Record<string, number>
   /** How many timesheet rows merged into this line. */
   sourceRows: number
   /**
@@ -90,6 +107,8 @@ export type CompanyGroup = {
 
 export type ParsedTimesheet = {
   companies: CompanyGroup[]
+  /** Columns beyond the standard ones that carry amounts. Missing on older imports. */
+  extraColumns?: ExtraColumn[]
   totalEmployees: number
   totalRows: number
   skippedBlankRows: number
@@ -144,6 +163,52 @@ export function parseStaff(raw: string): { code: string | null; name: string } {
   return { code: null, name: raw.trim() }
 }
 
+/** The key an extra column is remembered by: "MC Claim" → "x:mc-claim". */
+export function extraColumnKey(header: string): string {
+  const slug = header
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return `x:${slug.slice(0, 70) || "column"}`
+}
+
+/**
+ * Numbers that aren't money: row numbers, IDs, account and phone numbers.
+ * Never offered as pay columns.
+ */
+const NOT_MONEY = new Set([
+  "no", "no.", "bil", "bil.", "#", "s/n", "sn", "sno", "num", "number",
+  "ic", "ic no", "ic no.", "nric", "passport", "id", "staff id", "staff no", "emp id", "employee id", "employee no",
+  "account", "account no", "account no.", "acc no", "acc no.", "bank", "bank account", "bank acc",
+  "phone", "phone no", "tel", "tel no", "contact", "hp", "hp no",
+  "epf no", "kwsp no", "socso no", "perkeso no", "tax no", "income tax no",
+  "year", "month", "date",
+])
+
+/** Every header that isn't a standard column, by position (first of a key wins). */
+function extraHeaderIndex(headerRow: unknown[]): { index: number; column: ExtraColumn }[] {
+  const known = new Set([...(Object.values(HEADER_FIELDS).flat() as string[]), ...NOT_MONEY])
+  const seen = new Set<string>()
+  const out: { index: number; column: ExtraColumn }[] = []
+  headerRow.forEach((raw, index) => {
+    const label = String(raw ?? "").trim()
+    if (!label || known.has(normHeader(label))) return
+    const key = extraColumnKey(label)
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ index, column: { key, label } })
+  })
+  return out
+}
+
+/** A cell holding a number (not a name, a date written as text, a remark). */
+function isAmount(v: unknown): boolean {
+  if (typeof v === "number") return Number.isFinite(v)
+  const t = String(v ?? "").replace(/[, ]/g, "")
+  return t !== "" && /^-?\d+(\.\d+)?$/.test(t)
+}
+
 function buildHeaderIndex(headerRow: unknown[]): Record<FieldKey, number> {
   const normed = headerRow.map(normHeader)
   const idx = {} as Record<FieldKey, number>
@@ -166,7 +231,18 @@ function roundPart(part: TimesheetPart): TimesheetPart {
     commission: round2(part.commission),
     bonus: round2(part.bonus),
     deduction: round2(part.deduction),
+    extras: roundExtras(part.extras),
   }
+}
+
+function roundExtras(extras: Record<string, number> | undefined): Record<string, number> | undefined {
+  if (!extras) return undefined
+  return Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, round2(v)]))
+}
+
+function addExtra(target: { extras?: Record<string, number> }, key: string, value: number) {
+  const extras = (target.extras ??= {})
+  extras[key] = (extras[key] ?? 0) + value
 }
 
 function roundLine(line: EmployeeLine): EmployeeLine {
@@ -184,6 +260,7 @@ function roundLine(line: EmployeeLine): EmployeeLine {
     bonus: round2(line.bonus),
     deduction: round2(line.deduction),
     totalGross: round2(line.totalGross),
+    extras: roundExtras(line.extras),
   }
 }
 
@@ -253,6 +330,10 @@ export function normalizeTimesheet(
 
   const cell = (row: unknown[], f: FieldKey): unknown =>
     idx[f] >= 0 ? row[idx[f]] : ""
+  const extraHeaders = extraHeaderIndex(rows[0]!)
+  // Extra columns that turn out to hold amounts; a text column ("Remark",
+  // "IC No") is read as nothing and said once.
+  const extraWithAmounts = new Set<string>()
 
   const byCompany = new Map<string, Map<string, EmployeeLine>>()
   let dataRows = 0
@@ -348,6 +429,15 @@ export function normalizeTimesheet(
     part.commission += num(cell(row, "commission"))
     part.bonus += num(cell(row, "bonus"))
     part.deduction += num(cell(row, "deduction"))
+    for (const { index, column } of extraHeaders) {
+      const v = row[index]
+      if (!isAmount(v)) continue
+      const n = num(v)
+      if (n === 0) continue
+      extraWithAmounts.add(column.key)
+      addExtra(part, column.key, n)
+      addExtra(line, column.key, n)
+    }
     if (outlet && !line.outlets.includes(outlet)) line.outlets.push(outlet)
     line.basic += num(cell(row, "basic"))
     line.unpaidLeave += num(cell(row, "unpaidLeave"))
@@ -376,8 +466,15 @@ export function normalizeTimesheet(
   }
   companies.sort((a, b) => a.company.localeCompare(b.company))
 
+  const extraColumns = extraHeaders.filter((h) => extraWithAmounts.has(h.column.key)).map((h) => h.column)
+  const unread = extraHeaders.filter((h) => !extraWithAmounts.has(h.column.key)).map((h) => h.column.label)
+  if (unread.length > 0) {
+    warnings.push(`No amounts in ${unread.map((l) => `"${l}"`).join(", ")} — not imported.`)
+  }
+
   return {
     companies,
+    extraColumns,
     totalEmployees: companies.reduce((s, c) => s + c.employees.length, 0),
     totalRows: dataRows,
     skippedBlankRows: skipped,

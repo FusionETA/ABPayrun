@@ -1,5 +1,6 @@
 import {
   MAPPABLE_COLUMNS,
+  postColumns,
   planCompany,
   decideRun,
   alreadyInOtherRuns,
@@ -13,7 +14,7 @@ import {
   resolveTaxedAsNormal,
   type CompanyPlan,
 } from "../domain/posting"
-import type { ParsedTimesheet } from "../domain/timesheet"
+import type { ExtraColumn, ParsedTimesheet } from "../domain/timesheet"
 import {
   findTransfers,
   postingSteps,
@@ -143,12 +144,13 @@ export async function loadMappableCategories(): Promise<AltomateAdjustmentCatego
   throw new AltomateApiError("auth", "No connected company to read AltomateHR's pay items from.")
 }
 
-export async function currentMapping(): Promise<ColumnMapping> {
-  return resolveMapping(await listColumnMappings())
+// extras: the timesheet's own extra columns (ParsedTimesheet.extraColumns).
+export async function currentMapping(extras: readonly ExtraColumn[] = []): Promise<ColumnMapping> {
+  return resolveMapping(await listColumnMappings(), extras)
 }
 
-export async function currentTaxedAsNormal(): Promise<TaxedAsNormal> {
-  return resolveTaxedAsNormal(await listColumnsTaxedAsNormal())
+export async function currentTaxedAsNormal(extras: readonly ExtraColumn[] = []): Promise<TaxedAsNormal> {
+  return resolveTaxedAsNormal(await listColumnsTaxedAsNormal(), extras)
 }
 
 export type CompanyPostingPlan = {
@@ -201,10 +203,11 @@ export async function buildPostingPlan(importId: number): Promise<PostingPlan | 
   const imp = await loadImport(importId)
   if (!imp) return null
 
+  const extras = imp.parsed.extraColumns ?? []
   const [companies, mapping, taxedAsNormal, categories, posted] = await Promise.all([
     listCompanies(),
-    currentMapping(),
-    currentTaxedAsNormal(),
+    currentMapping(extras),
+    currentTaxedAsNormal(extras),
     loadMappableCategories(),
     listRunsForImport(importId),
   ])
@@ -263,6 +266,7 @@ export async function buildPostingPlan(importId: number): Promise<PostingPlan | 
         mapping,
         taxedAsNormal,
         categories,
+        columns: postColumns(extras),
       })
       // Outlets must match too — the same all-or-nothing gate as the preview.
       for (const o of v.outlets) {
