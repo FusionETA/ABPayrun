@@ -7,7 +7,7 @@
  */
 
 import { comparePeriods, currentPeriod, periodLabel, type Period } from "../lib/period"
-import type { EmployeeLine } from "./timesheet"
+import type { EmployeeLine, ExtraColumn, TimesheetPart } from "./timesheet"
 
 /** A timesheet column that posts as an AltomateHR pay item. */
 export type MappableColumn = {
@@ -47,8 +47,40 @@ export const MAPPABLE_COLUMNS: readonly MappableColumn[] = [
   { key: "deduction", label: "Deduction", defaultCategory: "deduct_miscellaneous", earning: false },
 ]
 
-/** Column key → category code, or null for "don't import". */
-export type ColumnMapping = Record<MappableKey, string | null>
+/**
+ * Every column a timesheet can post: the standard ones, then whatever else
+ * the sheet has amounts in (ExtraColumn — "MC Claim", "Phone"…). An extra
+ * column has no suggested pay item: it's chosen once on the Map columns step.
+ */
+export type PostColumn = {
+  key: string
+  label: string
+  /** Used until someone saves a mapping; null for an extra column (must be chosen). */
+  defaultCategory: string | null
+  earning: boolean
+  extra: boolean
+}
+
+export function postColumns(extras: readonly ExtraColumn[] = []): PostColumn[] {
+  return [
+    ...MAPPABLE_COLUMNS.map((c) => ({ ...c, extra: false })),
+    ...extras.map((c) => ({ key: c.key, label: c.label, defaultCategory: null, earning: true, extra: true })),
+  ]
+}
+
+/** One person's (or one outlet's) amount in a column. */
+export function amountIn(
+  x: Pick<EmployeeLine, MappableKey | "extras"> | Pick<TimesheetPart, MappableKey | "extras">,
+  col: Pick<PostColumn, "key" | "extra">,
+): number {
+  return col.extra ? (x.extras?.[col.key] ?? 0) : (x[col.key as MappableKey] ?? 0)
+}
+
+/**
+ * Column key → category code, or null for "don't import". An extra column
+ * nobody has chosen for yet is absent.
+ */
+export type ColumnMapping = Record<string, string | null>
 
 /**
  * Earning columns whose pay AltomateHR taxes as normal monthly pay in PCB
@@ -56,16 +88,18 @@ export type ColumnMapping = Record<MappableKey, string | null>
  * for pay items AltomateHR treats as additional remuneration — overtime,
  * commission, bonus.
  */
-export type TaxedAsNormal = ReadonlySet<MappableKey>
+export type TaxedAsNormal = ReadonlySet<string>
 
-export function resolveTaxedAsNormal(saved: Set<string>): TaxedAsNormal {
-  return new Set(MAPPABLE_COLUMNS.filter((c) => c.earning && saved.has(c.key)).map((c) => c.key))
+export function resolveTaxedAsNormal(saved: Set<string>, extras: readonly ExtraColumn[] = []): TaxedAsNormal {
+  return new Set(postColumns(extras).filter((c) => c.earning && saved.has(c.key)).map((c) => c.key))
 }
 
-export function resolveMapping(saved: Map<string, string | null>): ColumnMapping {
-  const out = {} as ColumnMapping
-  for (const col of MAPPABLE_COLUMNS) {
-    out[col.key] = saved.has(col.key) ? (saved.get(col.key) ?? null) : col.defaultCategory
+export function resolveMapping(saved: Map<string, string | null>, extras: readonly ExtraColumn[] = []): ColumnMapping {
+  const out: ColumnMapping = {}
+  for (const col of postColumns(extras)) {
+    if (saved.has(col.key)) out[col.key] = saved.get(col.key) ?? null
+    else if (!col.extra) out[col.key] = col.defaultCategory
+    // An extra column never chosen for stays absent: posting waits for it.
   }
   return out
 }
@@ -94,7 +128,8 @@ export type PlanPayrollEmployee = {
 }
 
 export type PlanLine = {
-  column: MappableKey
+  /** PostColumn.key — a standard column, or an extra one ("x:mc-claim"). */
+  column: string
   columnLabel: string
   category: string
   categoryLabel: string
@@ -218,8 +253,11 @@ export function planCompany(input: {
   /** Columns taxed as normal monthly pay; none when omitted. */
   taxedAsNormal?: TaxedAsNormal
   categories: PlanCategory[]
+  /** The timesheet's columns (postColumns); the standard ones when omitted. */
+  columns?: readonly PostColumn[]
 }): CompanyPlan {
   const { period, mapping } = input
+  const columns = input.columns ?? postColumns()
   const problems: string[] = []
   const warnings: string[] = []
   const byUser = new Map(input.payrollEmployees.map((p) => [p.userId, p]))
@@ -227,20 +265,27 @@ export function planCompany(input: {
   const seen = new Map<string, string>()
   const employees: EmployeePlan[] = []
 
-  for (const col of MAPPABLE_COLUMNS) {
+  for (const col of columns) {
     const code = mapping[col.key]
     if (code && !categories.has(code)) {
       problems.push(`The ${col.label} column is mapped to "${code}", which AltomateHR doesn't have.`)
     }
   }
 
-  // Columns with money in them but set to "don't import" — said once per column.
-  for (const col of MAPPABLE_COLUMNS) {
+  for (const col of columns) {
     if (mapping[col.key]) continue
-    const total = round2(input.lines.reduce((s, l) => s + Math.abs(l[col.key]), 0))
-    if (total > 0) {
-      warnings.push(`${col.label} isn't imported: ${money(total)} on the timesheet is left out.`)
+    const total = round2(input.lines.reduce((s, l) => s + Math.abs(amountIn(l, col)), 0))
+    if (total <= 0) continue
+    // A column the sheet added that nobody has said what it is: never
+    // guessed, never silently dropped.
+    if (!(col.key in mapping)) {
+      problems.push(
+        `New column "${col.label}" (${money(total)}): choose what it's posted as on the Map columns step.`,
+      )
+      continue
     }
+    // Set to "don't import" — said once per column.
+    warnings.push(`${col.label} isn't imported: ${money(total)} on the timesheet is left out.`)
   }
 
   for (const line of input.lines) {
@@ -308,8 +353,8 @@ export function planCompany(input: {
     }
 
     const lines: PlanLine[] = []
-    for (const col of MAPPABLE_COLUMNS) {
-      const value = round2(line[col.key])
+    for (const col of columns) {
+      const value = round2(amountIn(line, col))
       const code = mapping[col.key]
       if (!code) continue
       const cat = categories.get(code)
@@ -318,12 +363,15 @@ export function planCompany(input: {
       // One row per outlet + group, as long as every row has the sign its
       // column should have; their sum is the employee's total either way.
       const parts = (line.parts ?? [])
-        .map((p) => ({ breakdown: partLabel(p), value: round2(p[col.key]), hours: round2(p.otHours) }))
+        .map((p) => ({ breakdown: partLabel(p), value: round2(amountIn(p, col)), hours: round2(p.otHours) }))
         .filter((p) => p.value !== 0)
       const wrongSign = (v: number) =>
         (cat.kind !== "DEDUCTION" && v < 0) || (col.key === "deduction" && v > 0)
+      // A deduction column the customer added may be written either way
+      // round, but not both ways in one person's rows.
+      const mixedSigns = parts.some((p) => p.value < 0) && parts.some((p) => p.value > 0)
       const partsTotal = round2(parts.reduce((s, p) => s + p.value, 0))
-      if (parts.length > 0 && !parts.some((p) => wrongSign(p.value)) && partsTotal === value) {
+      if (parts.length > 0 && !mixedSigns && !parts.some((p) => wrongSign(p.value)) && partsTotal === value) {
         for (const p of parts) {
           lines.push({
             column: col.key,

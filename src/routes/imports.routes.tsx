@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono"
 
-import { MAPPABLE_COLUMNS } from "../domain/posting"
+import { amountIn, postColumns } from "../domain/posting"
 import type { AppEnv } from "../lib/hono-env"
 import { requireAuth } from "../middleware/auth.middleware"
 import { listCompanies } from "../repositories/company.repository"
@@ -96,17 +96,21 @@ importsRoutes.get("/imports/:id/mapping", requireAuth, async (c) => {
       err instanceof AltomateApiError ? err.message : "Couldn't load AltomateHR's pay items."
     return c.redirect(`/convert?err=${encodeURIComponent(msg)}`)
   }
-  const [mapping, taxedAsNormal] = await Promise.all([currentMapping(), currentTaxedAsNormal()])
+  const extras = imp.parsed.extraColumns ?? []
+  const [mapping, taxedAsNormal] = await Promise.all([currentMapping(extras), currentTaxedAsNormal(extras)])
   const lines = imp.parsed.companies.flatMap((g) => g.employees)
-  const columns = MAPPABLE_COLUMNS.map((col) => ({
+  const columns = postColumns(extras).map((col) => ({
     key: col.key,
     label: col.label,
     defaultCategory: col.defaultCategory,
-    selected: mapping[col.key],
+    selected: mapping[col.key] ?? null,
+    // A column this sheet added that hasn't been mapped before.
+    isNew: col.extra && !(col.key in mapping),
+    extra: col.extra,
     earning: col.earning,
     taxedAsNormal: taxedAsNormal.has(col.key),
-    total: round2(lines.reduce((s, l) => s + Math.abs(l[col.key]), 0)),
-    employees: lines.filter((l) => l[col.key] !== 0).length,
+    total: round2(lines.reduce((s, l) => s + Math.abs(amountIn(l, col)), 0)),
+    employees: lines.filter((l) => amountIn(l, col) !== 0).length,
   }))
 
   return c.html(
@@ -138,14 +142,19 @@ importsRoutes.post("/imports/:id/mapping", requireAuth, async (c) => {
   // Only codes AltomateHR actually offers are saved; anything else (a
   // tampered form) falls back to "don't import".
   const valid = new Set((await loadMappableCategories()).map((cat) => cat.code))
+  // The fields are numbered (an extra column's key holds ":"), in the order
+  // the page listed them — this import's columns.
+  // "skip" is "don't import"; nothing chosen for a new column (no value)
+  // saves nothing, so the review still asks for it.
   await saveColumnMappings(
-    MAPPABLE_COLUMNS.map((col) => {
-      const v = String(body[`map_${col.key}`] ?? "")
-      return {
+    postColumns(imp.parsed.extraColumns ?? []).flatMap((col, i) => {
+      const v = String(body[`map_${i}`] ?? "")
+      if (col.extra && v === "") return []
+      return [{
         columnKey: col.key,
         categoryCode: valid.has(v) ? v : null,
-        taxedAsNormal: col.earning && body[`normal_${col.key}`] === "1",
-      }
+        taxedAsNormal: col.earning && body[`normal_${i}`] === "1",
+      }]
     }),
     user.email,
   )
