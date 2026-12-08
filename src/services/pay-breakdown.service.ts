@@ -48,6 +48,9 @@ export async function zipPayBreakdowns(
 ): Promise<PayBreakdownZip> {
   const companies = visible.filter((c) => c.wp_token_enc)
   const month = periodLabel(period)
+  const disconnected = visible
+    .filter((c) => !c.wp_token_enc)
+    .map((c) => `${c.code ? `${c.code} – ${c.name}` : c.name}: not connected to AltomateHR (no token).`)
 
   const results = await Promise.all(
     companies.map(async (company) => {
@@ -90,7 +93,7 @@ export async function zipPayBreakdowns(
   )
 
   const entries = results.flatMap((r) => r.entries)
-  const notes = results.flatMap((r) => r.notes)
+  const notes = [...disconnected, ...results.flatMap((r) => r.notes)]
 
   if (entries.length === 0) {
     return {
