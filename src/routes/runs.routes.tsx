@@ -25,6 +25,7 @@ import {
   noPayrollMessage,
   type Access,
 } from "../services/access.service"
+import { buildPayBreakdownZip } from "../services/pay-breakdown.service"
 import { getRunsOverview, type RunsOverview } from "../services/runs.service"
 import { parseTimesheet } from "../services/timesheet.service"
 import { validateTimesheet } from "../services/validate.service"
@@ -79,6 +80,24 @@ runsRoutes.get("/", requireAuth, async (c) => {
       <RunsPage overview={overview} noPayroll={noPayroll} limited={limited} canUpload={canUpload} />
     </Layout>,
   )
+})
+
+/**
+ * A month's pay breakdown, one Excel per company run, zipped. Only the
+ * companies whose pay this person may see (payroll, everyone).
+ */
+runsRoutes.get("/pay-breakdown", requireAuth, async (c) => {
+  const period = parsePeriodKey(c.req.query("period") ?? "")
+  if (!period) return c.redirect(`/?err=${encodeURIComponent("Choose a month for the pay breakdown.")}`)
+
+  const result = await buildPayBreakdownZip(period, c.get("access"))
+  if (!result.ok) return c.redirect(`/?err=${encodeURIComponent(result.error)}`)
+
+  return c.body(new Uint8Array(result.data), 200, {
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="${result.fileName}"`,
+    "Cache-Control": "no-store",
+  })
 })
 
 function convertUploadError(code: string | undefined): string | null {
