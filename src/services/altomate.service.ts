@@ -326,6 +326,11 @@ export type AltomatePayrollRun = {
    * Null from an AltomateHR that doesn't have the flag yet.
    */
   skipProration: boolean | null
+  /**
+   * IMPORTED for a month brought in from the previous payroll system (no
+   * payslips computed here, so no pay breakdown); COMPUTED otherwise.
+   */
+  source: "COMPUTED" | "IMPORTED"
 }
 
 /**
@@ -351,6 +356,7 @@ export async function listPayrollRuns(token: string): Promise<AltomatePayrollRun
       submittedAt?: string | null
       createdAt: string
       skipProration?: boolean
+      source?: "COMPUTED" | "IMPORTED"
     }>
   >(token, "/payroll/runs", "Token can't read payroll runs (missing payroll:read scope).")
   return data.map((r) => ({
@@ -369,7 +375,54 @@ export async function listPayrollRuns(token: string): Promise<AltomatePayrollRun
     submittedAt: r.submittedAt ?? null,
     createdAt: r.createdAt,
     skipProration: r.skipProration ?? null,
+    source: r.source ?? "COMPUTED",
   }))
+}
+
+/**
+ * One run's pay breakdown as an .xlsx (GET /payroll/runs/{id}/documents/
+ * pay-breakdown): who each person is (IC, nickname, team, bank, EPF no) and
+ * one column per pay item. AltomateHR serves it to ABPay-connected companies
+ * only. Throws AltomateApiError with AltomateHR's own reason on a refusal.
+ */
+export async function downloadPayBreakdown(
+  token: string,
+  runId: string,
+): Promise<{ data: Uint8Array; fileName: string | null }> {
+  let res: Response
+  try {
+    res = await altomateFetch(token, `/payroll/runs/${encodeURIComponent(runId)}/documents/pay-breakdown`)
+  } catch {
+    throw new AltomateApiError("down", "Couldn't reach AltomateHR.")
+  }
+  if (res.status === 200) {
+    const disposition = res.headers.get("content-disposition") ?? ""
+    const match = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(disposition)
+    const fileName = match ? decodeURIComponent(match[1] ?? match[2] ?? "") : null
+    return { data: new Uint8Array(await res.arrayBuffer()), fileName }
+  }
+  if (res.status === 401) {
+    throw new AltomateApiError("auth", "Token was rejected — reconnect this company.")
+  }
+  if (res.status === 403) {
+    throw new AltomateApiError("scope", "Token can't download payroll files (missing payroll:read scope).")
+  }
+  if (res.status === 404) {
+    throw new AltomateApiError(
+      "invalid",
+      "AltomateHR doesn't have the pay breakdown yet, or the run is gone.",
+    )
+  }
+  // File routes answer a refusal as { error: "…" }; others as { error: { message } }.
+  const body = (await res.json().catch(() => null)) as
+    | { message?: string; error?: string | { message?: string } }
+    | null
+  const reason =
+    typeof body?.error === "string" ? body.error : (body?.error?.message ?? body?.message ?? "")
+  throw new AltomateApiError(
+    res.status === 409 ? "conflict" : "down",
+    reason || `AltomateHR answered ${res.status}.`,
+  )
 }
 
 /**

@@ -1,4 +1,4 @@
-import { periodLabel } from "../lib/period"
+import { periodKey, periodLabel, type Period } from "../lib/period"
 import type { AltomatePayrollRun, AltomatePayrollRunStatus } from "../services/altomate.service"
 import type { CompanyRunsView, RunsOverview } from "../services/runs.service"
 
@@ -316,6 +316,58 @@ function CompanyRows({
   )
 }
 
+/**
+ * Download a month's pay breakdown — one Excel per company, zipped — for the
+ * months that have runs in the companies whose pay this person sees.
+ */
+function PayBreakdownCard({ months }: { months: Period[] }) {
+  if (months.length === 0) return null
+  return (
+    <div class="glass mb-6 rounded-3xl p-6">
+      <form method="get" action="/pay-breakdown" class="flex flex-wrap items-end justify-between gap-4">
+        <div class="min-w-0 max-w-xl">
+          <h2 class="text-base font-bold text-ink">Pay breakdown</h2>
+          <p class="mt-1 text-sm text-muted">
+            One Excel per company for the month, in a zip: each employee&apos;s IC, nickname, branch,
+            HR group, department, bank and EPF no, and a column for every pay item.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="sr-only" for="pay-breakdown-period">Month</label>
+          <select
+            id="pay-breakdown-period"
+            name="period"
+            class="rounded-2xl border border-slate-200 bg-white/80 px-3 py-2 text-sm text-ink"
+          >
+            {months.map((m) => (
+              <option value={periodKey(m)}>{periodLabel(m)}</option>
+            ))}
+          </select>
+          <button
+            type="submit"
+            class="press inline-flex items-center gap-2 rounded-2xl bg-brand hover:bg-[#3f1670] px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-brand/30"
+          >
+            Download zip
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+/** Months with a computed run in any of these companies, newest first. */
+function breakdownMonths(views: CompanyRunsView[]): Period[] {
+  const keys = new Map<string, Period>()
+  for (const v of views) {
+    for (const r of v.runs) {
+      if (r.source === "IMPORTED") continue
+      const p = { year: r.periodYear, month: r.periodMonth }
+      keys.set(periodKey(p), p)
+    }
+  }
+  return [...keys.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([, p]) => p)
+}
+
 /** Shown instead of the next-run banner to someone who can't run payroll. */
 function NoPayrollBanner() {
   return (
@@ -365,6 +417,18 @@ export function RunsPage({
           <NoPayrollBanner />
         )}
       </div>
+
+      <PayBreakdownCard
+        months={breakdownMonths(
+          overview.companies.filter(
+            (v) =>
+              v.connected &&
+              !v.error &&
+              !noPayroll.has(v.company.altomate_org_id) &&
+              !limited.has(v.company.altomate_org_id),
+          ),
+        )}
+      />
 
       {overview.companies.length > 0 ? (
         <div class="glass overflow-hidden rounded-3xl p-2">
