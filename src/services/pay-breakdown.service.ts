@@ -27,6 +27,36 @@ export function payVisible(companies: CompanyRecord[], access: Access): CompanyR
   )
 }
 
+/**
+ * At most this many companies are fetched from AltomateHR at once, across
+ * every request. Each pay breakdown holds a database connection on
+ * AltomateHR's side for as long as it takes to build (over a minute when
+ * busy), and the database is shared with every other app: on 2026-12-09
+ * fetching all companies at once, clicked ~15 times, used up every
+ * connection and took the lot down for two minutes.
+ */
+const MAX_COMPANIES_AT_ONCE = 3
+let running = 0
+const waiting: Array<() => void> = []
+
+async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= MAX_COMPANIES_AT_ONCE) await new Promise<void>((go) => waiting.push(go))
+  else running++
+  try {
+    return await work()
+  } finally {
+    const next = waiting.shift()
+    if (next) next()
+    else running--
+  }
+}
+
+/**
+ * Zips being built, by month and companies: a second click while one is
+ * still building gets the same zip instead of starting all over again.
+ */
+const building = new Map<string, Promise<PayBreakdownZip>>()
+
 /** Windows-safe file name part. */
 function safe(text: string): string {
   return text
@@ -38,7 +68,13 @@ function safe(text: string): string {
 }
 
 export async function buildPayBreakdownZip(period: Period, access: Access): Promise<PayBreakdownZip> {
-  return zipPayBreakdowns(payVisible(await listCompanies(), access), period)
+  const visible = payVisible(await listCompanies(), access)
+  const key = `${periodLabel(period)}|${visible.map((c) => c.altomate_org_id).sort().join(",")}`
+  const already = building.get(key)
+  if (already) return already
+  const build = zipPayBreakdowns(visible, period).finally(() => building.delete(key))
+  building.set(key, build)
+  return build
 }
 
 /** The zip for these companies (already filtered to what the person may see). */
@@ -53,7 +89,7 @@ export async function zipPayBreakdowns(
     .map((c) => `${c.code ? `${c.code} – ${c.name}` : c.name}: not connected to AltomateHR (no token).`)
 
   const results = await Promise.all(
-    companies.map(async (company) => {
+    companies.map((company) => oneAtATime(async () => {
       const entries: ZipEntry[] = []
       const notes: string[] = []
       const who = company.code ? `${company.code} – ${company.name}` : company.name
@@ -89,7 +125,7 @@ export async function zipPayBreakdowns(
         notes.push(`${who}: ${reason}`)
       }
       return { entries, notes }
-    }),
+    })),
   )
 
   const entries = results.flatMap((r) => r.entries)
