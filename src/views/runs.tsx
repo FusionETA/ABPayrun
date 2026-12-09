@@ -324,7 +324,12 @@ function PayBreakdownCard({ months }: { months: Period[] }) {
   if (months.length === 0) return null
   return (
     <div class="glass mb-6 rounded-3xl p-6">
-      <form method="get" action="/pay-breakdown" class="flex flex-wrap items-end justify-between gap-4">
+      <form
+        method="get"
+        action="/pay-breakdown"
+        class="flex flex-wrap items-end justify-between gap-4"
+        onsubmit="var b=this.querySelector('button');b.disabled=true;b.classList.add('opacity-60');b.textContent='Preparing zip…';setTimeout(function(){b.disabled=false;b.classList.remove('opacity-60');b.textContent='Download zip'},20000)"
+      >
         <div class="min-w-0 max-w-xl">
           <h2 class="text-base font-bold text-ink">Pay breakdown</h2>
           <p class="mt-1 text-sm text-muted">
