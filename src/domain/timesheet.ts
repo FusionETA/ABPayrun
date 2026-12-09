@@ -156,8 +156,10 @@ const HEADER_FIELDS = {
 type FieldKey = keyof typeof HEADER_FIELDS
 
 // A staff code may carry a suffix: AltomateHR's Duplicate gives "AB111-T" when
-// AB111 is already taken in the other company.
-const STAFF_CODE_RE = /^\s*([A-Za-z]{1,6}\d+(?:-[A-Za-z0-9]{1,4})?)\)\s*(.*)$/
+// AB111 is already taken in the other company. Some sheets also open the
+// bracket ("(AD1029) Tika"); that bracket is optional, the closing one is what
+// marks a code — the same rule as a code in an AltomateHR nickname.
+const STAFF_CODE_RE = /^\s*\(?\s*([A-Za-z]{1,6}\d+(?:-[A-Za-z0-9]{1,4})?)\s*\)\s*(.*)$/
 
 function normHeader(v: unknown): string {
   return String(v ?? "").trim().toLowerCase()
@@ -173,7 +175,7 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100
 }
 
-/** Split "AL426) Ivy" → { code: "AL426", name: "Ivy" } ("AB111-T) Yasmin" works too). No code → name only. */
+/** Split "AL426) Ivy" or "(AL426) Ivy" → { code: "AL426", name: "Ivy" } ("AB111-T) Yasmin" works too). No code → name only. */
 export function parseStaff(raw: string): { code: string | null; name: string } {
   const m = STAFF_CODE_RE.exec(raw)
   if (m && m[2] && m[2].trim()) {
